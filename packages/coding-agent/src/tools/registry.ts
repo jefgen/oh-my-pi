@@ -79,6 +79,7 @@ import { wrapToolWithMetaNotice } from "./output-meta";
 import { ReadTool } from "./read";
 import { type PlanProposalHandler, specialToolCommands } from "./resolve";
 import { SecurityScanTool } from "./security-scan";
+import { ShakeTool } from "./shake";
 import { supportsExternalThinking, ThinkTool } from "./think";
 import { TodoTool } from "./todo";
 import { supportsVideoRead, VideoReadTool } from "./video-read";
@@ -107,7 +108,8 @@ import {
 import { cfgAutolearnEnabled } from "../autolearn/settings";
 import { cfgBashEnabled } from "../exec/settings";
 import { cfgEditMode } from "../edit/settings";
-import { cfgCompactionExperimentalContextManagement } from "../session/context-settings";
+import { cfgCompactionExperimentalContextManagement, cfgCompactionShakeToolEnabled } from "../session/context-settings";
+import type { ContextUsage } from "../modes/view-model/status-line/types";
 import { cfgPythonInterpreter } from "../eval/settings";
 import { cfgExternalThinking } from "../session/settings";
 import { cfgGoalEnabled } from "../goals/settings";
@@ -463,6 +465,8 @@ export interface ToolSession {
 	getActiveModel?: () => Model | undefined;
 	/** The session's effective thinking level (the resolved level under `auto`); subagent spawns never exceed it. */
 	getThinkingLevel?: () => ThinkingLevel | undefined;
+	/** Context-window usage of the session's current conversation, when known. */
+	getContextUsage?: () => ContextUsage | undefined;
 	/** Get the session's live per-family service tiers (undefined = none). Source of truth for subagent `tier.subagent: inherit`. */
 	getServiceTierByFamily?: () => ServiceTierByFamily | undefined;
 	/**
@@ -663,6 +667,7 @@ export const BUILTIN_TOOLS: Record<BuiltinToolName, ToolFactory> = {
 	rewind: RewindTool.createIf,
 	context_notes: ContextNotesTool.createIf,
 	new_context: NewContextTool.createIf,
+	shake: ShakeTool.createIf,
 	task: s => TaskTool.create(s),
 	wait: s => new WaitTool(s),
 	todo: s => new TodoTool(s),
@@ -804,6 +809,10 @@ async function buildBuiltinToolPlan(
 			if (!requestedTools.includes("context_notes")) requestedTools.push("context_notes");
 			if (!requestedTools.includes("new_context")) requestedTools.push("new_context");
 		}
+		// Per-agent policy decides whether a subagent gets `shake`, not its frontmatter `tools:` list.
+		if (cfgCompactionShakeToolEnabled.get(session.settings) && !requestedTools.includes("shake")) {
+			requestedTools.push("shake");
+		}
 		if (goalModeActive && !requestedTools.includes("goal")) {
 			requestedTools.push("goal");
 		}
@@ -881,6 +890,7 @@ async function buildBuiltinToolPlan(
 		if (name === "ask") return cfgAskEnabled.get(session.settings);
 		if (name === "context_notes" || name === "new_context")
 			return cfgCompactionExperimentalContextManagement.get(session.settings);
+		if (name === "shake") return cfgCompactionShakeToolEnabled.get(session.settings);
 		if (name === "checkpoint" || name === "rewind")
 			return (
 				cfgCheckpointEnabled.get(session.settings) &&

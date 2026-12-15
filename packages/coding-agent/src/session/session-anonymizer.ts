@@ -396,6 +396,7 @@ const FIELD_RULES: Record<string, Rule> = {
 		"providerPayload",
 		"items",
 		"compactionThreshold",
+		"shakeTool",
 		"toolChanges",
 		"meta",
 		"truncation",

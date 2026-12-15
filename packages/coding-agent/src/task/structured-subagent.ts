@@ -19,6 +19,7 @@ import {
 } from "../config/model-resolver";
 import { type OAuthAccountPools, validateAgentAccountPools } from "../config/account-pools";
 import { type CacheRetentionSettingValue, validateAgentCacheRetentionOverrides } from "../config/cache-retention";
+import { type ShakeToolPolicy, validateAgentShakeToolOverrides } from "../config/shake-tool";
 import {
 	type CompactionThresholdPair,
 	validateAgentCompactionThresholdOverrides,
@@ -88,6 +89,7 @@ import {
 	cfgTaskAgentCompactionThresholdOverrides,
 	cfgTaskAgentModelOverrides,
 	cfgTaskAgentServiceTierOverrides,
+	cfgTaskAgentShakeToolOverrides,
 	cfgTaskDisabledAgents,
 	cfgTaskIsolationApply,
 	cfgTaskIsolationEnabled,
@@ -220,6 +222,8 @@ export interface EffectiveSubagentPolicy {
 	compactionThresholdOverride?: CompactionThresholdPair;
 	/** Exact-name `task.agentCacheRetentionOverrides` entry; replaces `providers.cacheRetention` for this child only. */
 	cacheRetentionOverride?: CacheRetentionSettingValue;
+	/** Exact-name `task.agentShakeToolOverrides` entry; applied over the chain root's `compaction.shakeTool.*`. */
+	shakeToolOverride?: Partial<ShakeToolPolicy>;
 	/** Exact-name `task.agentAccountPools` entry: the only OAuth accounts the child may use, per listed provider. */
 	oauthAccountPools?: OAuthAccountPools;
 	/** Absent for a per-call `model`: a requested model that cannot run fails instead of falling back to the parent's. */
@@ -569,6 +573,10 @@ export async function resolveEffectiveSubagentPolicy(
 	const cacheRetentionOverride = Object.hasOwn(cacheRetentionOverrides, agentName)
 		? cacheRetentionOverrides[agentName]
 		: undefined;
+	const shakeToolOverrides = validateAgentShakeToolOverrides(
+		cfgTaskAgentShakeToolOverrides.get(request.session.settings),
+	);
+	const shakeToolOverride = Object.hasOwn(shakeToolOverrides, agentName) ? shakeToolOverrides[agentName] : undefined;
 	const agentAccountPools = validateAgentAccountPools(cfgTaskAgentAccountPools.get(request.session.settings));
 	const oauthAccountPools = Object.hasOwn(agentAccountPools, agentName) ? agentAccountPools[agentName] : undefined;
 	const perCallSelector: unknown = request.perCallModel;
@@ -627,6 +635,7 @@ export async function resolveEffectiveSubagentPolicy(
 		serviceTierOverride,
 		compactionThresholdOverride,
 		cacheRetentionOverride,
+		shakeToolOverride,
 		oauthAccountPools,
 		parentActiveModelPattern,
 		perCallModelGrants,
@@ -826,6 +835,7 @@ function buildExecutorOptions(
 		serviceTierOverride: policy.serviceTierOverride,
 		compactionThresholdOverride: policy.compactionThresholdOverride,
 		cacheRetentionOverride: policy.cacheRetentionOverride,
+		shakeToolOverride: policy.shakeToolOverride,
 		oauthAccountPools: policy.oauthAccountPools,
 		parentActiveModelPattern: policy.parentActiveModelPattern,
 		parentActiveProvider: session.getActiveModel?.()?.provider,

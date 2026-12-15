@@ -584,6 +584,8 @@ export interface SessionMaintenanceHost {
 	nonMessageTokenSource(): NonMessageTokenSource;
 	hasExperimentalContextRolloverTools(): boolean;
 	takeExperimentalContextRolloverRequest(context: AgentTurnEndContext | undefined): boolean;
+	/** Distinct shake modes the successful `shake` tool calls of this turn requested, in call order. */
+	takeAgentShakeRequests(context: AgentTurnEndContext | undefined): ShakeMode[];
 	queueExperimentalContextNotesReminder(prompt: string): void;
 	memoryBackendSession(): MemoryBackendOperationContext["session"];
 	emitSessionEvent(event: AgentSessionEvent, options?: { detachExtensions?: boolean }): Promise<void>;
@@ -1592,6 +1594,38 @@ export class SessionMaintenance {
 			}
 			return false;
 		}
+	}
+
+	/**
+	 * Run the shakes the agent requested with the `shake` tool this turn; returns whether history changed.
+	 * The tool already acknowledged them, so they run whatever the Auto-Compact and mid-turn toggles say.
+	 * Elide uses the automatic preset on tool results only: content the model can be steered by (tool
+	 * output) can never rewrite user or developer messages.
+	 */
+	async #runAgentShakes(
+		activeMessages: AgentMessage[],
+		signal: AbortSignal | undefined,
+		context: AgentTurnEndContext | undefined,
+	): Promise<boolean> {
+		const modes = this.#host.takeAgentShakeRequests(context);
+		if (modes.length === 0 || !(await this.#host.persistTurnMessagesForMidRunCompaction(context))) return false;
+		let changed = false;
+		for (const mode of modes) {
+			try {
+				const result = await this.#host.shake(mode, {
+					config: DEFAULT_SHAKE_CONFIG,
+					requireArtifact: true,
+					toolResultsOnly: true,
+					signal,
+				});
+				if (countShakenItems(result) > 0) changed = true;
+			} catch (error) {
+				if (error instanceof CompactionCancelledError) break;
+				this.#host.emitNotice("warning", `Agent shake failed: ${toError(error).message}`, "compaction");
+			}
+		}
+		if (changed) this.#replaceActiveMessages(activeMessages);
+		return changed;
 	}
 
 	/** Concatenate original regions into the persisted shake artifact body. */
@@ -3910,6 +3944,7 @@ export class SessionMaintenance {
 					!signal?.aborted &&
 					(await ready.apply(activeMessages))
 				) {
+					await this.#runAgentShakes(activeMessages, signal, context);
 					return;
 				}
 			} catch (error) {
@@ -3936,6 +3971,7 @@ export class SessionMaintenance {
 				}));
 			if (signal?.aborted) return;
 		}
+		const agentShakeRan = await this.#runAgentShakes(activeMessages, signal, context);
 		const compactionSettings = this.#compactionSettings;
 		const experimentalNewContextRequest =
 			this.#usesExperimentalContextManagement() && this.#host.takeExperimentalContextRolloverRequest(context);
@@ -3990,8 +4026,8 @@ export class SessionMaintenance {
 		// request or tool running.
 		let serverTokens: number | undefined;
 		if (model && this.#managesServerContext(model)) {
-			if (coldPassRan) {
-				// The cold pass persisted the turn. Only trust an anchor that survived the rewrite.
+			if (coldPassRan || agentShakeRan) {
+				// The cold pass or agent shake persisted the turn. Only trust an anchor that survived the rewrite.
 				serverTokens = this.#host.getServerManagedOccupancy(model)?.tokens;
 			} else if (isAuthoritativeServerAnchor(lastAssistant, model)) {
 				serverTokens =
@@ -3999,11 +4035,11 @@ export class SessionMaintenance {
 					countServerOccupancyTail(this.#tokenizer, activeMessages, lastAssistantIndex);
 			}
 		}
-		// Billing for the pre-pass history no longer measures the stored conversation.
+		// Billing for the history before a cold pass or agent shake no longer measures the stored conversation.
 		const contextTokens =
 			serverTokens ??
 			compactionContextTokens(
-				coldPassRan ? 0 : calculateContextTokens(lastAssistant.usage),
+				coldPassRan || agentShakeRan ? 0 : calculateContextTokens(lastAssistant.usage),
 				this.#estimateStoredContextTokens(),
 			);
 		// A bridge compaction replaced the long tool call's prompt-cache entry: its result lands here, whatever
